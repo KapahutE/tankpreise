@@ -1024,7 +1024,7 @@
   "wholeDay": false
  },
  "22e0bee4-5756-45a6-a5fe-6a476396d2e4": {
-  "fetched": "2026-11-23T08:33",
+  "fetched": "2026-11-30T08:33",
   "overrides": [],
   "slots": [],
   "wholeDay": true
@@ -2775,9 +2775,17 @@
   "wholeDay": false
  },
  "51d4b50b-a095-1aa0-e100-80009459e03a": {
-  "fetched": "2026-11-23T08:33",
+  "fetched": "2026-11-30T08:33",
   "overrides": [],
   "slots": [
+   {
+    "days": [
+     5
+    ],
+    "end": "23:00",
+    "start": "06:00",
+    "text": "Samstag"
+   },
    {
     "days": [
      0,
@@ -2797,14 +2805,6 @@
     "end": "23:00",
     "start": "07:00",
     "text": "Sonntag, Feiertag"
-   },
-   {
-    "days": [
-     5
-    ],
-    "end": "23:00",
-    "start": "06:00",
-    "text": "Samstag"
    }
   ],
   "wholeDay": false
