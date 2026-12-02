@@ -2810,7 +2810,7 @@
   "wholeDay": false
  },
  "51d4b51c-a095-1aa0-e100-80009459e03a": {
-  "fetched": "2026-11-25T23:33",
+  "fetched": "2026-12-02T23:33",
   "overrides": [],
   "slots": [
    {
@@ -4393,7 +4393,7 @@
   "wholeDay": true
  },
  "69a2e71a-2397-4646-b8f8-0c239e6903de": {
-  "fetched": "2026-11-25T23:33",
+  "fetched": "2026-12-02T23:33",
   "overrides": [],
   "slots": [],
   "wholeDay": true
