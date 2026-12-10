@@ -52,8 +52,8 @@ Schlägt ein Lauf fehl, etwa wegen eines falschen API-Keys, schickt GitHub dir e
 |---|---|
 | `tankpreise.py` | Programm: Abruf, Speicherung, Auswertung (nur Python-Standardbibliothek) |
 | `.github/workflows/tankpreise.yml` | Zeitplan bei GitHub (stündlich + wöchentlich) |
-| `data/changes-JJJJ-MM.csv` | Änderungsprotokoll: eine Zeile, wenn sich Preis oder Öffnungsstatus einer Tankstelle ändert (Monatsanfang: kompletter Stand). Abgeschlossene Monate werden nach dem ersten Abruf im neuen Monat zu `.csv.gz` komprimiert (etwa 85 % kleiner); gelesen wird beides, entpacken mit `gunzip -k` |
-| `data/polls-JJJJ-MM.txt` | Zeitpunkte aller Abrufe (abgeschlossene Monate als `.txt.gz`) |
+| `data/changes-JJJJ-MM.csv` | Änderungsprotokoll: eine Zeile, wenn sich Preis oder Öffnungsstatus einer Tankstelle ändert (Monatsanfang: kompletter Stand). Die letzten drei Monate (laufender mitgezählt) bleiben unverändert; ältere werden beim ersten Abruf im neuen Monat zu `.csv.gz` komprimiert (etwa 85 % kleiner); gelesen wird beides, entpacken mit `gunzip -k` |
+| `data/polls-JJJJ-MM.txt` | Zeitpunkte aller Abrufe (Monate vor den letzten drei als `.txt.gz`) |
 | `data/state.json` | letzter Stand aller Tankstellen |
 | `data/prices-JJJJ-MM.csv` | ältere Daten im früheren Format (ein kompletter Stand je Abruf), werden weiter gelesen |
 | `bases.json` | Feste Orte mit Mittelpunkt und Radius (max. 25 km) |

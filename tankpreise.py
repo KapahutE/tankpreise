@@ -102,6 +102,7 @@ def base_dist(base, info):
 # --------------------------------------------------------------------------- Speicherung (CSV)
 
 CSV_FIELDS = ["ts", "station_id", "e5", "e10", "diesel", "is_open"]
+KEEP_MONTHS = 3     # so viele Monate (laufender mitgezählt) bleiben unkomprimiert
 
 
 def _data_path(path):
@@ -146,7 +147,7 @@ class Store:
     # wenn sich bei einer Tankstelle Preis oder Öffnungsstatus geändert hat (erste Zeilen des
     # Monats: kompletter Stand). polls-YYYY-MM.txt listet die Zeitpunkte aller Abrufe.
     # Ältere prices-YYYY-MM.csv (vollständige Stände je Abruf) werden weiterhin gelesen.
-    # Abgeschlossene Monate liegen als .gz vor (compress_closed_months, läuft nach dem Abruf);
+    # Monate vor den letzten drei liegen als .gz vor (compress_closed_months, läuft nach dem Abruf);
     # gelesen werden beide Formen.
 
     def _state(self):
@@ -195,14 +196,19 @@ class Store:
                 fh.write(after)
         return len(rows)
 
-    def compress_closed_months(self, keep=None):
-        """Abgeschlossene Monate (älter als der laufende) als .gz ablegen: etwa 90 % kleiner, gelesen wird
-        beides. Gleicher Inhalt ergibt dieselben Bytes (feste Zeit im gzip-Kopf). Gibt die Dateien zurück."""
-        keep = keep or self._state().get("month") or f"{datetime.now():%Y-%m}"
+    def compress_closed_months(self, current=None, keep=KEEP_MONTHS):
+        """Monate vor den letzten `keep` Monaten (laufender Monat mitgezählt) als .gz ablegen: etwa 85 %
+        kleiner, gelesen wird beides. Im Dezember bleiben also Dezember, November und Oktober unverändert,
+        September und älter werden komprimiert. Gleicher Inhalt ergibt dieselben Bytes (feste Zeit im
+        gzip-Kopf). Gibt die komprimierten Dateien zurück."""
+        current = current or self._state().get("month") or f"{datetime.now():%Y-%m}"
+        y, m0 = map(int, current.split("-"))
+        k = y * 12 + m0 - 1 - (keep - 1)
+        oldest_kept = f"{k // 12:04d}-{k % 12 + 1:02d}"
         done = []
         for path in sorted(glob.glob(os.path.join(self.dir, "*-[0-9][0-9][0-9][0-9]-[0-9][0-9].*"))):
             m = re.search(r"/(changes|polls|prices)-(\d{4}-\d{2})\.(csv|txt)$", path)
-            if not m or m.group(2) >= keep:
+            if not m or m.group(2) >= oldest_kept:
                 continue
             with open(path, "rb") as fh:
                 raw = fh.read()
@@ -495,7 +501,7 @@ def cmd_fetch(cfg, min_interval=MIN_INTERVAL):
         raise
     n = store.save_snapshot(datetime.now(), stations)
     log.info("%d Tankstellen gespeichert.", n)
-    try:                                 # einmal im Monat: den abgeschlossenen Monat verkleinern
+    try:                                 # einmal im Monat: den Monat vor den letzten drei verkleinern
         if done := store.compress_closed_months():
             log.info("Komprimiert: %s", ", ".join(done))
     except Exception as e:
