@@ -26,6 +26,7 @@ import bisect
 import configparser
 import csv
 import glob
+import gzip
 import html
 import json
 import logging
@@ -103,6 +104,17 @@ def base_dist(base, info):
 CSV_FIELDS = ["ts", "station_id", "e5", "e10", "diesel", "is_open"]
 
 
+def _data_path(path):
+    """Pfad einer Monatsdatei: unkomprimiert oder (abgeschlossener Monat) als .gz; None, wenn keine da ist."""
+    if os.path.exists(path):
+        return path
+    return path + ".gz" if os.path.exists(path + ".gz") else None
+
+
+def _open_text(path):
+    return gzip.open(path, "rt", encoding="utf-8", newline="") if path.endswith(".gz") else open(path, newline="", encoding="utf-8")
+
+
 class Store:
     """Preisdaten unter data/: Änderungsprotokoll, Abrufzeitpunkte, Stammdaten, Öffnungszeiten."""
 
@@ -134,6 +146,8 @@ class Store:
     # wenn sich bei einer Tankstelle Preis oder Öffnungsstatus geändert hat (erste Zeilen des
     # Monats: kompletter Stand). polls-YYYY-MM.txt listet die Zeitpunkte aller Abrufe.
     # Ältere prices-YYYY-MM.csv (vollständige Stände je Abruf) werden weiterhin gelesen.
+    # Abgeschlossene Monate liegen als .gz vor (compress_closed_months, läuft nach dem Abruf);
+    # gelesen werden beide Formen.
 
     def _state(self):
         try:
@@ -147,13 +161,16 @@ class Store:
         ts_s = ts.strftime("%Y-%m-%dT%H:%M:00")
         month = f"{ts:%Y-%m}"
         known = self.stations()
+        before = json.dumps(known, ensure_ascii=False, indent=1, sort_keys=True)
         cur = {}
         for s in stations:
             known[s["id"]] = {
                 "name": s.get("name"), "brand": s.get("brand"), "street": s.get("street"),
                 "house_number": s.get("houseNumber"), "post_code": str(s.get("postCode") or ""),
                 "place": s.get("place"), "lat": s.get("lat"), "lng": s.get("lng"),
-                "dist_km": s.get("dist"), "last_seen": ts_s,
+                # nur das Datum: sonst ändert jeder Abruf die ganze Datei, und das Repository wächst
+                # allein dadurch um rund 7 MB im Monat (gemessen Nov. 2026)
+                "dist_km": s.get("dist"), "last_seen": f"{ts:%Y-%m-%d}",
             }
             p = {f: _price(s.get(f)) for f in FUELS}
             cur[s["id"]] = ["" if p[f] is None else f"{p[f]:.3f}" for f in FUELS] + [1 if s.get("isOpen") else 0]
@@ -172,14 +189,39 @@ class Store:
             fh.write(ts_s + "\n")
         with open(os.path.join(self.dir, "state.json"), "w", encoding="utf-8") as fh:
             json.dump({"month": month, "ts": ts_s, "s": cur}, fh, separators=(",", ":"))
-        with open(self.stations_file, "w", encoding="utf-8") as fh:
-            json.dump(known, fh, ensure_ascii=False, indent=1, sort_keys=True)
+        after = json.dumps(known, ensure_ascii=False, indent=1, sort_keys=True)
+        if after != before:             # Stammdaten nur schreiben, wenn sich etwas geändert hat
+            with open(self.stations_file, "w", encoding="utf-8") as fh:
+                fh.write(after)
         return len(rows)
+
+    def compress_closed_months(self, keep=None):
+        """Abgeschlossene Monate (älter als der laufende) als .gz ablegen: etwa 90 % kleiner, gelesen wird
+        beides. Gleicher Inhalt ergibt dieselben Bytes (feste Zeit im gzip-Kopf). Gibt die Dateien zurück."""
+        keep = keep or self._state().get("month") or f"{datetime.now():%Y-%m}"
+        done = []
+        for path in sorted(glob.glob(os.path.join(self.dir, "*-[0-9][0-9][0-9][0-9]-[0-9][0-9].*"))):
+            m = re.search(r"/(changes|polls|prices)-(\d{4}-\d{2})\.(csv|txt)$", path)
+            if not m or m.group(2) >= keep:
+                continue
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            tmp = path + ".gz.tmp"
+            with open(tmp, "wb") as fh, gzip.GzipFile(filename=os.path.basename(path), mode="wb", fileobj=fh, mtime=0, compresslevel=9) as gz:
+                gz.write(raw)
+            with gzip.open(tmp, "rb") as fh:
+                if fh.read() != raw:    # Gegenprobe, bevor das Original gelöscht wird
+                    os.remove(tmp)
+                    raise RuntimeError(f"Komprimieren von {path} fehlgeschlagen")
+            os.replace(tmp, path + ".gz")
+            os.remove(path)
+            done.append(os.path.basename(path))
+        return done
 
     def _months(self, start, end):
         months = set()
         for path in glob.glob(os.path.join(self.dir, "*-[0-9][0-9][0-9][0-9]-[0-9][0-9].*")):
-            m = re.search(r"(\d{4}-\d{2})\.(csv|txt)$", path)
+            m = re.search(r"(\d{4}-\d{2})\.(csv|txt)(\.gz)?$", path)
             if m and not (start and m.group(1) < f"{start:%Y-%m}" or end and m.group(1) > f"{end:%Y-%m}"):
                 months.add(m.group(1))
         return sorted(months)
@@ -189,11 +231,11 @@ class Store:
         events, polls = [], set()
         for month in self._months(start, end):
             for name in (f"prices-{month}.csv", f"changes-{month}.csv"):
-                path = os.path.join(self.dir, name)
-                if not os.path.exists(path):
+                path = _data_path(os.path.join(self.dir, name))
+                if not path:
                     continue
                 legacy = name.startswith("prices")
-                with open(path, newline="", encoding="utf-8") as fh:
+                with _open_text(path) as fh:
                     for r in csv.reader(fh):
                         if r[0] == "ts":
                             continue
@@ -201,9 +243,9 @@ class Store:
                         events.append((ts, r[1], tuple(float(x) if x else None for x in r[2:5]), r[5] == "1"))
                         if legacy:
                             polls.add(ts)
-            pp = os.path.join(self.dir, f"polls-{month}.txt")
-            if os.path.exists(pp):
-                with open(pp, encoding="utf-8") as fh:
+            pp = _data_path(os.path.join(self.dir, f"polls-{month}.txt"))
+            if pp:
+                with _open_text(pp) as fh:
                     polls.update(datetime.fromisoformat(x.strip()) for x in fh if x.strip())
         events.sort(key=lambda e: e[0])
         return events, sorted(polls)
@@ -453,6 +495,11 @@ def cmd_fetch(cfg, min_interval=MIN_INTERVAL):
         raise
     n = store.save_snapshot(datetime.now(), stations)
     log.info("%d Tankstellen gespeichert.", n)
+    try:                                 # einmal im Monat: den abgeschlossenen Monat verkleinern
+        if done := store.compress_closed_months():
+            log.info("Komprimiert: %s", ", ".join(done))
+    except Exception as e:
+        log.warning("Komprimieren übersprungen: %s", e)
     # Fehler bei den Öffnungszeiten dürfen den Preisabruf nie scheitern lassen
     try:
         update_opening_times(cfg, store, [s["id"] for s in stations])
@@ -1210,6 +1257,26 @@ def export_minhist(store, docs, bases, st, now):
             json.dump(obj, fh, ensure_ascii=False, separators=(",", ":"))
 
 
+INACTIVE_DAYS = 14
+
+
+def inactive_stations(rows, current, now, days=INACTIVE_DAYS):
+    """Tankstellen, die im ganzen Zeitraum (stündliche Stände der letzten `days` Tage) nie geöffnet
+    waren – aufgegeben, nicht mehr gemeldet oder lange zu. Sie erscheinen nicht mehr in der App und
+    kommen von selbst zurück, sobald sie wieder öffnen. Schutz: nur mit Daten über fast den ganzen
+    Zeitraum und nie mehr als 10 % der Tankstellen (sonst stimmt eher mit den Daten etwas nicht)."""
+    if not rows or min(r["ts"] for r in rows) > now - timedelta(days=days - 1):
+        return set()
+    opened = {r["sid"] for r in rows if r["is_open"]} | {sid for sid, r in current.items() if r["is_open"]}
+    dead = {sid for sid in current if sid not in opened}
+    if len(dead) > 0.1 * max(1, len(current)):
+        log.warning("%d von %d Tankstellen wären ausgeblendet – Schutzgrenze, nichts ausgeblendet.", len(dead), len(current))
+        return set()
+    if dead:
+        log.info("Ausgeblendet (seit %d Tagen nie geöffnet): %d Tankstellen.", days, len(dead))
+    return dead
+
+
 def cmd_export(cfg):
     """Schreibt die Daten für die Web-App: docs/data/bases.json und je Base
     docs/data/<ID>/latest.json, history.json und reports.json."""
@@ -1238,10 +1305,12 @@ def cmd_export(cfg):
     fc = fc_build(store, now)
     log.info("Prognosemodell: %.1f Tage Daten, gelernt und geprüft in %.1f s.", fc["days"], time.time() - t_fc)
 
+    dead = inactive_stations(rows14, current, now)
+
     index = []
     for b in bases:
         inside = {sid for sid, info in st.items()
-                  if (d := base_dist(b, info)) is not None and d <= b["radius_km"] + 0.05}
+                  if (d := base_dist(b, info)) is not None and d <= b["radius_km"] + 0.05} - dead
         out_dir = os.path.join(docs, "data", b["id"])
         os.makedirs(out_dir, exist_ok=True)
 
