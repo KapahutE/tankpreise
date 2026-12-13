@@ -3288,17 +3288,9 @@
   "wholeDay": false
  },
  "51d4b69c-a095-1aa0-e100-80009459e03a": {
-  "fetched": "2026-12-06T12:33",
+  "fetched": "2026-12-13T12:33",
   "overrides": [],
   "slots": [
-   {
-    "days": [
-     5
-    ],
-    "end": "23:00",
-    "start": "06:00",
-    "text": "Samstag"
-   },
    {
     "days": [
      0,
@@ -3318,6 +3310,14 @@
     "end": "23:00",
     "start": "07:00",
     "text": "Sonntag, Feiertag"
+   },
+   {
+    "days": [
+     5
+    ],
+    "end": "23:00",
+    "start": "06:00",
+    "text": "Samstag"
    }
   ],
   "wholeDay": false
