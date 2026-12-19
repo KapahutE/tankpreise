@@ -881,7 +881,7 @@
   "wholeDay": true
  },
  "1df5b1de-51de-4ad9-bdc5-8e7940579ce4": {
-  "fetched": "2026-12-12T19:18",
+  "fetched": "2026-12-19T19:33",
   "overrides": [],
   "slots": [
    {
@@ -1396,7 +1396,7 @@
   "wholeDay": false
  },
  "296b4c83-85f6-4b05-a4ec-2d454b30eef4": {
-  "fetched": "2026-12-12T19:18",
+  "fetched": "2026-12-19T19:33",
   "overrides": [],
   "slots": [],
   "wholeDay": true
