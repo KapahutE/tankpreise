@@ -37,10 +37,19 @@ jobs:
           python-version: "3.12"
 
       # Aufbereitete App-Daten liegen auf dem Zweig „app-daten“ (ein Stand ohne Verlauf). Für fortlaufende
-      # Dateien (Monatsverläufe, Wochenreports) den letzten Stand von dort holen.
+      # Dateien (Monatsverläufe, Wochenreports) den letzten Stand von dort holen. Klappt das nicht, bricht der
+      # Lauf ab – sonst überschreibt er den Zweig ohne diese Dateien (so geschehen am 18.12.2026).
       - name: Letzten Stand der App-Daten holen
+        timeout-minutes: 8
         run: |
-          if git fetch -q --depth=1 origin app-daten; then git archive FETCH_HEAD docs | tar -x; fi
+          for i in 1 2 3; do
+            if timeout 60 git fetch -q --depth=1 origin app-daten; then git archive FETCH_HEAD docs | tar -x; exit 0; fi
+            rc=0; timeout 60 git ls-remote --exit-code --heads origin app-daten > /dev/null || rc=$?
+            if [ "$rc" = 2 ]; then echo "Zweig app-daten gibt es noch nicht – Start ohne alten Stand."; exit 0; fi
+            sleep $((5 * i))
+          done
+          echo "::error::Zweig app-daten nicht erreichbar – Lauf abgebrochen, damit Wochenreports und Monatsdateien nicht verloren gehen."
+          exit 1
 
       - name: Preise abrufen
         id: fetch
@@ -66,7 +75,7 @@ jobs:
           git add -A data
           git diff --cached --quiet && exit 0
           git commit -q -m "Tankpreise $(date '+%Y-%m-%d %H:%M')"
-          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null; sleep $((2**i)); done
+          for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null || true; sleep $((2**i)); done
           exit 1
 
       # Ein einzelner Commit ohne Vorgänger, per Force-Push: Der Zweig enthält immer nur den aktuellen Stand,
