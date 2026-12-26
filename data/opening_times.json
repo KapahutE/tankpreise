@@ -3460,8 +3460,10 @@
   "wholeDay": true
  },
  "51d4b6c4-a095-1aa0-e100-80009459e03a": {
-  "fetched": "2026-12-19T14:48",
-  "overrides": [],
+  "fetched": "2026-12-26T14:48",
+  "overrides": [
+   "26.12.2026, 09:00:00 - 26.12.2026, 23:00:00: geöffnet"
+  ],
   "slots": [
    {
     "days": [
@@ -9164,7 +9166,7 @@
   "wholeDay": false
  },
  "e8d55212-b30f-449e-b65c-913a7b2002b1": {
-  "fetched": "2026-12-19T14:48",
+  "fetched": "2026-12-26T14:48",
   "overrides": [],
   "slots": [],
   "wholeDay": true
