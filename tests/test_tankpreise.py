@@ -1,0 +1,227 @@
+"""Tests für tankpreise.py (nur Standardbibliothek): python -m unittest discover -s tests"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tankpreise as tp  # noqa: E402
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def station(sid, lat, lng, e5, is_open=True):
+    return {"id": sid, "name": f"Tankstelle {sid}", "brand": "Testmarke", "street": "Hauptstr.", "houseNumber": "1",
+            "postCode": "73066", "place": "Uhingen", "lat": lat, "lng": lng, "dist": 1.0, "isOpen": is_open,
+            "e5": e5, "e10": round(e5 - 0.06, 3), "diesel": round(e5 - 0.1, 3)}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = tp.load_config()
+        self.cfg["storage"]["data"] = os.path.join(self.tmp, "data")
+        self.cfg["storage"]["docs"] = os.path.join(self.tmp, "docs")
+        self.cfg["api"]["key"] = "test"
+        self.store = tp.Store(self.cfg)
+        self.out = os.path.join(self.tmp, "gh_output")
+        self.env = mock.patch.dict(os.environ, {"GITHUB_OUTPUT": self.out})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        shutil.rmtree(self.tmp)
+
+    def fill(self, start, end, step=timedelta(hours=1)):
+        """Einfache Daten: zwei Tankstellen bei Uhingen, Preis wechselt mittags."""
+        t = start
+        while t < end:
+            noon = 0.05 if 12 <= t.hour < 18 else 0.0
+            self.store.save_snapshot(t, [station("a", 48.70, 9.59, round(1.70 + noon, 3)),
+                                         station("b", 48.71, 9.60, round(1.75 + noon, 3), t.hour >= 6)])
+            t += step
+
+
+class FetchInterval(Base):
+    def run_fetch(self, now, minutes=10):
+        with mock.patch.object(tp, "fetch", return_value=[station("a", 48.70, 9.59, 1.7)]) as f, \
+             mock.patch.object(tp, "update_opening_times"):
+            done = tp.cmd_fetch(self.cfg, timedelta(minutes=minutes), now=now)
+        return done, f.called
+
+    def test_normal_interval(self):
+        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 10, 3))[0])
+        self.assertFalse(self.run_fetch(datetime(2027, 3, 1, 10, 8))[0])     # 5 Minuten: zu früh
+        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 10, 18))[0])
+
+    def test_end_of_summer_time(self):
+        # 31.10.2027: 02:48 (Sommerzeit), dann 02:03 (Winterzeit, real 15 Minuten später)
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 48))[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 3))[0])
+        self.assertEqual(self.store._state()["ts"], "2027-10-31T02:49:00")     # Reihenfolge bleibt erhalten
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 18))[0])
+        self.assertEqual(self.store._state()["ts"], "2027-10-31T02:50:00")
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 3, 3))[0])
+        self.assertEqual(self.store._state()["ts"], "2027-10-31T03:03:00")
+        polls = _read(os.path.join(self.cfg["storage"]["data"], "polls-2027-10.txt")).split()
+        self.assertEqual(polls, sorted(polls))
+
+    def test_summer_time_too_early(self):
+        # 02:58 Sommerzeit, 02:00 Winterzeit = real nur 2 Minuten später -> übersprungen
+        self.run_fetch(datetime(2027, 10, 31, 2, 58))
+        self.assertFalse(self.run_fetch(datetime(2027, 10, 31, 2, 0), minutes=5)[0])
+
+    def test_real_age(self):
+        self.assertEqual(tp._real_age(datetime(2027, 10, 31, 2, 48), datetime(2027, 10, 31, 2, 3)), timedelta(minutes=15))
+        self.assertEqual(tp._real_age(datetime(2027, 3, 1, 9, 0), datetime(2027, 3, 1, 9, 20)), timedelta(minutes=20))
+
+
+class OpeningTimes(Base):
+    def test_failing_station_does_not_block(self):
+        now = datetime(2027, 3, 1, 10, 0)
+        calls = []
+
+        def api(endpoint, params, retries=4):
+            calls.append(params["id"])
+            if params["id"] == "kaputt":
+                raise RuntimeError("HTTP 500")
+            return {"ok": True, "station": {"wholeDay": True, "openingTimes": []}}
+
+        with mock.patch.object(tp, "_api_get", side_effect=api), mock.patch.object(tp.time, "sleep"):
+            tp.update_opening_times(self.cfg, self.store, ["kaputt", "x", "y"], now)
+            self.assertEqual(calls, ["kaputt"])
+            self.assertIn("tried", self.store.hours()["kaputt"])
+            tp.update_opening_times(self.cfg, self.store, ["kaputt", "x", "y"], now + timedelta(minutes=15))
+            self.assertEqual(calls, ["kaputt", "x", "y"])
+            # nach der Wartezeit kommt die fehlerhafte wieder dran
+            tp.update_opening_times(self.cfg, self.store, ["kaputt", "x", "y"], now + timedelta(hours=7))
+            self.assertEqual(calls[-1], "kaputt")
+        h = self.store.hours()
+        self.assertNotIn("fetched", h["kaputt"])
+        self.assertTrue(h["x"]["wholeDay"])
+
+    def test_success_clears_tried(self):
+        now = datetime(2027, 3, 1, 10, 0)
+        self.store.save_hours({"a": {"tried": "2027-02-01T10:00"}})
+        with mock.patch.object(tp, "_api_get", return_value={"ok": True, "station": {"wholeDay": True}}), \
+             mock.patch.object(tp.time, "sleep"):
+            tp.update_opening_times(self.cfg, self.store, ["a"], now)
+        self.assertEqual(self.store.hours()["a"]["fetched"], "2027-03-01T10:00")
+        self.assertNotIn("tried", self.store.hours()["a"])
+
+
+class Reports(Base):
+    def test_last_monday(self):
+        self.assertEqual(tp.last_monday(datetime(2026, 12, 23, 15, 0)), datetime(2026, 12, 21))
+        self.assertEqual(tp.last_monday(datetime(2026, 12, 21, 5, 37)), datetime(2026, 12, 21))
+        self.assertEqual(tp.last_monday(datetime(2026, 12, 27, 23, 59)), datetime(2026, 12, 21))
+
+    def test_report_midweek_covers_full_week(self):
+        self.fill(datetime(2026, 12, 7), datetime(2026, 12, 23, 15))
+        with mock.patch.object(tp, "datetime", wraps=datetime) as dt, mock.patch.object(tp, "cmd_export"):
+            dt.now.return_value = datetime(2026, 12, 23, 15, 0)       # Mittwoch
+            tp.cmd_report(self.cfg)
+        md = _read(os.path.join(self.cfg["storage"]["docs"], "reports", "F", "report_2026-KW51.md"))
+        self.assertIn("Zeitraum: 14.12.2026 – 20.12.2026", md)
+        self.assertIn("KW 51/2026", md)
+
+    def test_title_uses_iso_year(self):
+        base = tp.load_bases(self.cfg)[0]
+        _, md = tp.render_report({}, {}, datetime(2029, 12, 31), datetime(2030, 1, 7), base)
+        self.assertIn("KW 1/2030", md.splitlines()[0])
+
+
+class Rebuild(Base):
+    def test_rebuild_restores_months_and_reports(self):
+        self.fill(datetime(2026, 11, 23), datetime(2026, 12, 9, 10))
+        now = datetime(2026, 12, 9, 10, 0)
+        with mock.patch.object(tp, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = now
+            tp.cmd_rebuild(self.cfg, now=now)
+        docs = self.cfg["storage"]["docs"]
+        for b in tp.load_bases(self.cfg):
+            for m in ("2026-11", "2026-12"):
+                self.assertTrue(os.path.exists(os.path.join(docs, "data", b["id"], f"min-{m}.json")), (b["id"], m))
+        f = os.path.join(docs, "reports", "F")
+        self.assertEqual(sorted(os.listdir(f)), ["report_2026-KW48.html", "report_2026-KW48.md",
+                                                 "report_2026-KW49.html", "report_2026-KW49.md"])
+        nov = json.loads(_read(os.path.join(docs, "data", "F", "min-2026-11.json")))
+        i = int((datetime(2026, 11, 24, 13) - datetime(2026, 11, 1)) / timedelta(minutes=15))
+        self.assertEqual(nov["e5"]["min"][i], 1750)                    # mittags 1,75 €
+        reports = json.loads(_read(os.path.join(docs, "data", "F", "reports.json")))
+        self.assertEqual(len(reports), 2)
+
+    def test_rebuild_starts_base_when_it_was_added(self):
+        """Eine später hinzugekommene Base (erkennbar an ihren eigenen Tankstellen) bekommt keine Reports
+        für Wochen, in denen ihr Umkreis nur teilweise abgerufen wurde; vorhandene bleiben unverändert."""
+        t, end = datetime(2026, 11, 23), datetime(2026, 12, 16, 10)
+        while t < end:
+            snap = [station("a", 48.70, 9.59, 1.70)]
+            if t >= datetime(2026, 12, 2, 9):                      # Mittwoch KW49: Base G kommt dazu
+                snap.append(station("ost", 48.69, 9.95, 1.80))      # nur im Umkreis von G
+            self.store.save_snapshot(t, snap)
+            t += timedelta(hours=1)
+        now = datetime(2026, 12, 16, 10, 0)
+        g = os.path.join(self.cfg["storage"]["docs"], "reports", "G")
+        os.makedirs(g)
+        _write(os.path.join(g, "report_2026-KW50.html"), "<p>alt</p>")
+        self.assertEqual(tp.base_starts(self.store, tp.load_bases(self.cfg), self.store.stations())["G"],
+                         datetime(2026, 12, 2, 9))
+        with mock.patch.object(tp, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = now
+            tp.cmd_rebuild(self.cfg, now=now)
+        self.assertEqual(_read(os.path.join(g, "report_2026-KW50.html")), "<p>alt</p>")   # nicht überschrieben
+        self.assertFalse(os.path.exists(os.path.join(g, "report_2026-KW49.html")))     # G erst ab Mittwoch
+        f = os.path.join(self.cfg["storage"]["docs"], "reports", "F")
+        self.assertTrue(os.path.exists(os.path.join(f, "report_2026-KW48.html")))
+        self.assertTrue(os.path.exists(os.path.join(f, "report_2026-KW50.html")))
+
+
+class Forecast(unittest.TestCase):
+    def test_holidays(self):
+        self.assertEqual(tp._easter(2027), date(2027, 3, 28))
+        self.assertEqual(tp._easter(2028), date(2028, 4, 16))
+        self.assertIn(date(2027, 5, 27), tp.holidays_bw(2027))       # Fronleichnam
+        self.assertEqual(tp.fc_day_type(date(2026, 12, 24)), 1)       # Heiligabend (Donnerstag)
+        self.assertEqual(tp.fc_day_type(date(2026, 12, 28)), 0)       # Montag
+        self.assertEqual(tp.fc_day_type(date(2027, 1, 2)), 1)         # Samstag
+
+    def test_model_learns_day_types(self):
+        """Werktags +10 um 12 Uhr, am Wochenende keine Änderung: die Prognose muss beides treffen."""
+        t0 = datetime(2026, 11, 2)                                  # Montag
+        n = 21 * tp.FC_SLOTS
+        a, p = [], 1700
+        for k in range(n):
+            t = t0 + timedelta(minutes=15 * k)
+            if t.hour == 0 and t.minute == 0:
+                p = 1700
+            if t.hour == 12 and t.minute == 0 and tp.fc_day_type(t.date()) == 0:
+                p += 10
+            a.append(p)
+        m = tp.FcModel(t0, {"s": [a]}, {}, n)
+        k_fri = 18 * tp.FC_SLOTS + 10 * 4      # Freitag 20.11. 10:00
+        k_sat = 19 * tp.FC_SLOTS + 10 * 4      # Samstag 21.11. 10:00
+        pf, _ = m.predict("s", 0, a, k_fri, 4 * 4)
+        ps, _ = m.predict("s", 0, a, k_sat, 4 * 4)
+        self.assertAlmostEqual(pf - a[k_fri], 10, delta=2)
+        self.assertAlmostEqual(ps - a[k_sat], 0, delta=2)
+
+    def test_breaks(self):
+        self.assertEqual(max([datetime(2027, 1, 3) - timedelta(days=tp.FC_TRAIN_DAYS)]
+                             + [b for b in tp.FC_BREAKS if b <= datetime(2027, 1, 3)]), datetime(2027, 1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

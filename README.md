@@ -40,18 +40,24 @@ Datenquelle: [Tankerkönig-API](https://creativecommons.tankerkoenig.de/) (amtli
    - In der App auf ⚙ tippen und den Schlüssel einfügen. Er wird nur auf deinem iPhone gespeichert.
 
 Danach läuft alles automatisch:
-- Abruf etwa alle 15 Minuten: Der Zeitplan startet alle 5 Minuten, abgerufen wird frühestens 13 Minuten nach dem letzten Abruf. So fängt der nächste Termin auf, wenn GitHub einen Lauf auslässt.
+- Abruf etwa alle 15 Minuten: ausgelöst per cron-job.org (Minuten 3, 18, 33, 48), dazu der Zeitplan von GitHub als Rückfall (Minuten 7, 22, 37, 52). Läufe aus dem GitHub-Zeitplan rufen frühestens 10 Minuten, alle anderen 5 Minuten nach dem letzten Abruf ab – so wird nie doppelt abgerufen.
+- Scheitert die Auswertung, werden die abgerufenen Rohdaten trotzdem gespeichert; nur die App-Daten bleiben dann auf dem letzten Stand.
 - Wochenreport jeden Montag früh für die Vorwoche; fällt der Montagslauf aus, holt ihn der nächste Abruf nach
 - Die App liest die Daten direkt aus dem Repository; die frühere Webseite dieses Repositorys leitet nur noch auf die App um (`weiterleitung.yml`)
 
 Schlägt ein Lauf fehl, etwa wegen eines falschen API-Keys, schickt GitHub dir eine E-Mail.
+
+**App-Daten verloren?** (z. B. Monatsverläufe oder alte Wochenreports fehlen): *Actions → Tankpreise → Run workflow → Aktion „neuaufbau“*.
+Das erzeugt fehlende Monatsdateien und Wochenreports aus den Rohdaten neu (`python3 tankpreise.py rebuild`, mit `--force` auch vorhandene).
+Wochenreports gibt es je Base ab der ersten Woche, in der ihr Umkreis vollständig abgerufen wurde.
 
 ## Dateien
 
 | Pfad | Inhalt |
 |---|---|
 | `tankpreise.py` | Programm: Abruf, Speicherung, Auswertung (nur Python-Standardbibliothek) |
-| `.github/workflows/tankpreise.yml` | Zeitplan bei GitHub (stündlich + wöchentlich) |
+| `.github/workflows/tankpreise.yml` | Abruf, Auswertung, Wochenreport, Neuaufbau |
+| `tests/`, `.github/workflows/tests.yml` | Tests (`python3 -m unittest discover -s tests`), laufen bei jeder Programmänderung |
 | `data/changes-JJJJ-MM.csv` | Änderungsprotokoll: eine Zeile, wenn sich Preis oder Öffnungsstatus einer Tankstelle ändert (Monatsanfang: kompletter Stand). Die letzten drei Monate (laufender mitgezählt) bleiben unverändert; ältere werden beim ersten Abruf im neuen Monat zu `.csv.gz` komprimiert (etwa 85 % kleiner); gelesen wird beides, entpacken mit `gunzip -k` |
 | `data/polls-JJJJ-MM.txt` | Zeitpunkte aller Abrufe (Monate vor den letzten drei als `.txt.gz`) |
 | `data/state.json` | letzter Stand aller Tankstellen |
@@ -68,7 +74,8 @@ Schlägt ein Lauf fehl, etwa wegen eines falschen API-Keys, schickt GitHub dir e
 ```
 cp config.example.ini config.ini     # API-Key eintragen
 python3 tankpreise.py fetch          # einmal abrufen
-python3 tankpreise.py report         # Wochenreport der letzten 7 Tage
+python3 tankpreise.py report         # Wochenreport der letzten vollständigen Woche (Mo–So)
+python3 tankpreise.py rebuild        # fehlende Monatsverläufe und Wochenreports aus den Rohdaten neu erzeugen
 python3 tankpreise.py export         # Daten für die App aktualisieren
 python3 tankpreise.py run            # Dauerbetrieb (stündlich + Montags-Report)
 python3 tankpreise.py demo           # Testdaten erzeugen (nur zum Ausprobieren!)
@@ -78,16 +85,19 @@ Für den Dauerbetrieb gibt es `crontab.example` und `tankpreise.service` (system
 
 ## Hinweise
 
-- Laut Tankerkönig-Nutzungsbedingungen sind automatische Abrufe höchstens alle 5 Minuten erlaubt; stündlich ist unproblematisch. Der Suchradius beträgt höchstens 25 km und ist in `config.example.ini` bzw. `tankpreise.py` einstellbar (Standard: 10 km).
+- Laut Tankerkönig-Nutzungsbedingungen sind automatische Abrufe höchstens alle 5 Minuten erlaubt; abgerufen wird etwa alle 15 Minuten, die Umkreisabfragen der Bases mit je 3 Sekunden Abstand. Der Suchradius beträgt höchstens 25 km und ist in `config.example.ini` bzw. `tankpreise.py` einstellbar (Standard: 10 km).
 - Preise ändern sich oft mehrmals pro Stunde. Ein stündlicher Abruf erfasst deshalb nicht jede Änderung, für Tageszeit-Muster reicht er aber gut aus.
 - Die „beste Tankzeit“ ist die mittlere Abweichung jeder Stunde vom Tagesmittel der jeweiligen Tankstelle über die letzten 7 Tage.
 
 ## Preisprognose
 
-Bei jedem Abruf lernt ein kleines Modell aus den Daten der letzten 21 Tage (nur Python-Bordmittel, kein Fremddienst):
+Bei jedem Abruf lernt ein kleines Modell aus den Daten der letzten 21 Tage (nur Python-Bordmittel, kein Fremddienst).
+Ändern sich die gesetzlichen Regeln (`FC_BREAKS`: Wegfall der 12-Uhr-Regel am 1.1.2027, Höchstpreis ab 6.1.2027 12 Uhr),
+lernt es nur aus Daten danach und pausiert gut 3 Tage.
 
 - Für jede Tankstelle und Sorte wird gelernt, **wie sich der Preis je Viertelstunde des Tages typischerweise ändert**
-  (z. B. Sprung um 12 Uhr, Senkungen am Nachmittag). Mit wenigen Daten stützt sich das auf das Muster der Marke bzw. aller Tankstellen.
+  (z. B. Sprung um 12 Uhr, Senkungen am Nachmittag), getrennt nach **Werktag** und **Wochenende/Feiertag** (Baden-Württemberg,
+  dazu Heiligabend und Silvester). Mit wenigen Daten stützt sich das auf das Muster der Marke bzw. aller Tankstellen.
 - **Prognose** = letzter Preis + Summe der typischen Änderungen bis zur Zielzeit. Ein allgemeiner Trend steckt darin automatisch.
 - **Rückblick-Test:** Das Modell lernt ohne die letzten 1–2 **ganzen** Tage (inklusive 12-Uhr-Sprung) und sagt diese dann alle 2 Stunden
   für 1–12 Stunden voraus. Angezeigt wird die Prognose nur, wenn sie die Annahme „Preis bleibt gleich“ um mindestens 10 % schlägt;

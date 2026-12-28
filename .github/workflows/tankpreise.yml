@@ -11,7 +11,7 @@ on:
       aktion:
         description: "Was soll passieren?"
         type: choice
-        options: [abrufen, report]
+        options: [abrufen, report, neuaufbau]
         default: abrufen
 
 permissions:
@@ -28,11 +28,11 @@ jobs:
       group: tankpreise
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main   # immer der neueste Stand: ein wartender Lauf (concurrency) startet sonst mit dem Stand von seiner Erstellung und scheitert beim Speichern
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -53,7 +53,7 @@ jobs:
 
       - name: Preise abrufen
         id: fetch
-        if: github.event.schedule != '37 4 * * 1' && inputs.aktion != 'report'
+        if: github.event.schedule != '37 4 * * 1' && inputs.aktion != 'report' && inputs.aktion != 'neuaufbau'
         env:
           TANKERKOENIG_API_KEY: ${{ secrets.TANKERKOENIG_API_KEY }}
         # geplante Läufe: frühestens 10 Minuten nach dem letzten Abruf (Verspätungen von GitHub sollen keinen Lauf verschlucken); Knopf in der App: nach 5 Minuten
@@ -67,21 +67,33 @@ jobs:
         if: github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report'
         run: python tankpreise.py report
 
+      # Von Hand: fehlende Monatsverläufe und Wochenreports aus den Rohdaten neu erzeugen (z. B. nach Verlust von app-daten)
+      - name: App-Daten neu aufbauen
+        if: inputs.aktion == 'neuaufbau'
+        run: python tankpreise.py rebuild
+
+      # Läuft auch, wenn Auswerten oder Report scheitern: Die abgerufenen Preise gehen sonst verloren, bis der
+      # Fehler behoben ist. Scheitert der Abruf selbst, wird nur die Fehlermeldung (data/api_status.json) gespeichert.
       - name: Rohdaten im Repository speichern (main)
-        if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report'
+        if: >-
+          ${{ !cancelled() && (steps.fetch.outputs.fetched == 'true' || steps.fetch.outcome == 'failure'
+          || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report') }}
         run: |
           git config user.name "tankpreise-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A data
           git diff --cached --quiet && exit 0
-          git commit -q -m "Tankpreise $(date '+%Y-%m-%d %H:%M')"
+          msg="Tankpreise $(date '+%Y-%m-%d %H:%M')"
+          [ "${{ steps.fetch.outcome }}" = failure ] && msg="Abruf fehlgeschlagen $(date '+%Y-%m-%d %H:%M')"
+          git commit -q -m "$msg"
           for i in 1 2 3 4; do git pull -q --rebase && git push -q && exit 0; git rebase --abort 2>/dev/null || true; sleep $((2**i)); done
           exit 1
 
       # Ein einzelner Commit ohne Vorgänger, per Force-Push: Der Zweig enthält immer nur den aktuellen Stand,
-      # alte Stände werden von GitHub aufgeräumt – das Repository wächst dadurch nicht.
+      # alte Stände werden von GitHub aufgeräumt – das Repository wächst dadurch nicht. Nur wenn alle Schritte
+      # davor geklappt haben (Standard-Bedingung), damit nie ein halb geschriebener Stand veröffentlicht wird.
       - name: App-Daten veröffentlichen (Zweig app-daten)
-        if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report'
+        if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report' || inputs.aktion == 'neuaufbau'
         run: |
           export GIT_INDEX_FILE="$RUNNER_TEMP/app-index"
           git add -f docs/data $([ -d docs/reports ] && echo docs/reports)
