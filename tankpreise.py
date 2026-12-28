@@ -945,7 +945,7 @@ def render_report(res, prev, start, end, base, chg=None):
                  f"<div class='kpi'><b>{eur(r['mean'])}</b><span>Ø Preis {trend}</span></div>"
                  f"<div class='kpi'><b class='good'>{eur(r['min'])}</b><span>Tiefstpreis: "
                  f"{html.escape(r['min_station'])}, {WEEKDAYS[r['min_at'].weekday()]} {r['min_at']:%d.%m. %H:%M}</span></div>"
-                 f"<div class='kpi'><b class='bad'>{eur(r['max'])}</b><span>Höchstpreis: "
+                 f"<div class='kpi'><b class='bad'>{eur(r['max'])}</b><span>Teuerster Preis: "
                  f"{html.escape(r['max_station'])}, {WEEKDAYS[r['max_at'].weekday()]} {r['max_at']:%d.%m. %H:%M}</span></div>"
                  f"<div class='kpi'><b>{r['best_hour']:02d}–{r['best_hour'] + 1:02d} Uhr</b>"
                  f"<span>Günstigste Tageszeit (Ø {ct(r['hour_avg'][r['best_hour']])} ggü. Tagesmittel)</span></div>"
@@ -982,7 +982,7 @@ def render_report(res, prev, start, end, base, chg=None):
                f"- Ø Preis: **{eur(r['mean'])}**{trend_md}, Median {eur(r['median'])}",
                f"- Tiefstpreis: **{eur(r['min'])}** bei {r['min_station']} "
                f"({WEEKDAYS[r['min_at'].weekday()]} {r['min_at']:%d.%m. %H:%M})",
-               f"- Höchstpreis: {eur(r['max'])} bei {r['max_station']} "
+               f"- Teuerster Preis: {eur(r['max'])} bei {r['max_station']} "
                f"({WEEKDAYS[r['max_at'].weekday()]} {r['max_at']:%d.%m. %H:%M})",
                f"- Günstigste Tageszeit: **{r['best_hour']:02d}–{r['best_hour'] + 1:02d} Uhr** "
                f"({ct(r['hour_avg'][r['best_hour']])}), teuerste: {r['worst_hour']:02d}–{r['worst_hour'] + 1:02d} Uhr "
