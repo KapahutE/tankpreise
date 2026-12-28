@@ -159,8 +159,9 @@ class Store:
         except FileNotFoundError:
             return {"month": None, "s": {}}
 
-    def save_snapshot(self, ts, stations):
-        """Speichert einen Abruf (Liste von Tankerkönig-Station-Dicts) zum Zeitpunkt ts."""
+    def save_snapshot(self, ts, stations, utc=None):
+        """Speichert einen Abruf (Liste von Tankerkönig-Station-Dicts) zum Zeitpunkt ts (Berliner Ortszeit);
+        utc = echter Abrufzeitpunkt, für den Mindestabstand (eindeutig auch am Ende der Sommerzeit)."""
         ts_s = ts.strftime("%Y-%m-%dT%H:%M:00")
         month = f"{ts:%Y-%m}"
         known = self.stations()
@@ -191,7 +192,8 @@ class Store:
         with open(os.path.join(self.dir, f"polls-{month}.txt"), "a", encoding="utf-8") as fh:
             fh.write(ts_s + "\n")
         with open(os.path.join(self.dir, "state.json"), "w", encoding="utf-8") as fh:
-            json.dump({"month": month, "ts": ts_s, "s": cur}, fh, separators=(",", ":"))
+            json.dump({"month": month, "ts": ts_s, **({"utc": utc.isoformat(timespec="seconds")} if utc else {}), "s": cur},
+                      fh, separators=(",", ":"))
         after = json.dumps(known, ensure_ascii=False, indent=1, sort_keys=True)
         if after != before:             # Stammdaten nur schreiben, wenn sich etwas geändert hat
             with open(self.stations_file, "w", encoding="utf-8") as fh:
@@ -462,8 +464,7 @@ def update_opening_times(cfg, store, station_ids, now=None):
     due.sort(key=lambda sid: max(ts(sid, "fetched"), ts(sid, "tried")))
     done, changed = 0, False
     for sid in due[:HOURS_PER_RUN]:
-        if done:
-            time.sleep(10)
+        time.sleep(10)                    # Abstand zu den Umkreisabfragen und zwischen den Detail-Abfragen
         try:
             st = _api_get("detail.php", {"id": sid, "apikey": _api_key(cfg)}, retries=1).get("station") or {}
         except Exception as e:
@@ -515,20 +516,25 @@ def _gh_output(**kv):
                 fh.write(f"{k}={v}\n")
 
 
-def cmd_fetch(cfg, min_interval=MIN_INTERVAL, now=None):
+def cmd_fetch(cfg, min_interval=MIN_INTERVAL, now_utc=None):
     """Ruft ab, außer der letzte Abruf ist jünger als min_interval. Gibt zurück, ob abgerufen wurde.
     Gestartet wird etwa alle 15 Minuten (cron-job.org, der Zeitplan von GitHub als Rückfall, der Knopf
     in der App). Läufe aus dem GitHub-Zeitplan rufen frühestens 10, alle anderen 5 Minuten nach dem
     letzten Abruf ab: So fängt ein verspäteter Lauf einen ausgelassenen auf, ohne doppelt abzurufen.
-    Zeitstempel sind Berliner Ortszeit. Am Ende der Sommerzeit kommt 2–3 Uhr zweimal: Der Abstand
-    wird dann über UTC bestimmt, und der Abruf wird kurz nach dem letzten gespeichert, damit die
-    Reihenfolge der Daten stimmt (statt eine Stunde lang gar nicht abzurufen)."""
+    Der Abstand wird über die echte Zeit (UTC, in state.json) bestimmt. Die Daten tragen Berliner
+    Ortszeit; am Ende der Sommerzeit kommt 2–3 Uhr zweimal – der Abruf wird dann kurz nach dem letzten
+    gespeichert, damit die Reihenfolge der Daten stimmt (statt eine Stunde lang gar nicht abzurufen)."""
     store = Store(cfg)
-    now = now or datetime.now()
-    last = store._state().get("ts")
+    now_utc = now_utc or datetime.now(timezone.utc)
+    now = now_utc.astimezone(BERLIN).replace(tzinfo=None)
+    state = store._state()
+    last = state.get("ts")
     last_t = datetime.fromisoformat(last) if last else None
     min_interval = max(min_interval, MIN_INTERVAL)
-    age = _real_age(last_t, now) if last_t else None
+    if state.get("utc"):
+        age = now_utc - datetime.fromisoformat(state["utc"])
+    else:                                 # ältere state.json ohne UTC-Zeit
+        age = _real_age(last_t, now) if last_t else None
     if age is not None and age < min_interval - timedelta(seconds=30):
         log.info("Letzter Abruf um %s liegt weniger als %d Minuten zurück – übersprungen.",
                  last[11:16], min_interval.total_seconds() // 60)
@@ -540,7 +546,7 @@ def cmd_fetch(cfg, min_interval=MIN_INTERVAL, now=None):
     except Exception as e:
         _api_status(store, list_error=str(e)[:300])
         raise
-    n = store.save_snapshot(ts, stations)
+    n = store.save_snapshot(ts, stations, utc=now_utc)
     log.info("%d Tankstellen gespeichert.", n)
     try:                                 # einmal im Monat: den Monat vor den letzten drei verkleinern
         if done := store.compress_closed_months():
@@ -558,17 +564,17 @@ def cmd_fetch(cfg, min_interval=MIN_INTERVAL, now=None):
 
 # --------------------------------------------------------------------------- Auswertung
 
-def load_week(store, start, end, base=None):
-    """Preiszeilen im Zeitraum; mit base nur Tankstellen im Umkreis dieser Base."""
-    st = store.stations()
+def load_week(store, start, end, base=None, rows=None, st=None):
+    """Preiszeilen im Zeitraum; mit base nur Tankstellen im Umkreis dieser Base. rows/st: schon gelesene
+    Zeilen (store.rows(start, end)) und Stammdaten, damit mehrere Bases die Rohdaten nur einmal lesen."""
+    st = store.stations() if st is None else st
     out = []
-    for r in store.rows(start, end):
+    for r in store.rows(start, end) if rows is None else rows:
         info = st.get(r["sid"], {})
-        r["dist"] = base_dist(base, info) if base else info.get("dist_km")
-        if base and (r["dist"] is None or r["dist"] > base["radius_km"] + 0.05):
+        d = base_dist(base, info) if base else info.get("dist_km")
+        if base and (d is None or d > base["radius_km"] + 0.05):
             continue
-        r["label"] = station_label(info)
-        out.append(r)
+        out.append(dict(r, dist=d, label=station_label(info)))
     return out
 
 
@@ -1011,16 +1017,20 @@ def last_monday(now=None):
     return (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def write_reports(cfg, store, start, end, bases=None):
+def write_reports(cfg, store, start, end, bases=None, skip_empty=False):
     """Schreibt die Reports für [start, end) je Base nach docs/reports/<Base-ID>/report_JJJJ-KWnn.*
-    (Woche nach ISO von `start`)."""
+    (Woche nach ISO von `start`). skip_empty: ohne Daten im Zeitraum nichts schreiben (gibt False zurück)."""
     days = (end - start).days
     y, w, _ = start.isocalendar()
     st = store.stations()
+    cur_rows = store.rows(start, end)
+    if skip_empty and not cur_rows:
+        return False
+    prev_rows = store.rows(start - timedelta(days=days), start)
     chg_all = store.changes(start, end)
     for b in bases or load_bases(cfg):
-        res = analyse(load_week(store, start, end, b))
-        prev = analyse(load_week(store, start - timedelta(days=days), start, b))
+        res = analyse(load_week(store, start, end, b, cur_rows, st))
+        prev = analyse(load_week(store, start - timedelta(days=days), start, b, prev_rows, st))
         inside = {sid for sid, info in st.items()
                   if (d := base_dist(b, info)) is not None and d <= b["radius_km"] + 0.05}
         chg = analyse_changes([c for c in chg_all if c[1] in inside], days)
@@ -1033,6 +1043,7 @@ def write_reports(cfg, store, start, end, bases=None):
         with open(path + ".md", "w", encoding="utf-8") as fh:
             fh.write(md_s)
         log.info("Report geschrieben: %s.html / .md", path)
+    return True
 
 
 def cmd_report(cfg, days=7, end=None):
@@ -1298,6 +1309,8 @@ def fc_export(fc, inside, now):
     t0, n, grid, m = fc["t0"], fc["n"], fc["grid"], fc["model"]
     t_last = t0 + timedelta(minutes=FC_STEP_MIN * (n - 1))
     start = (t_last + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    # Über den nächsten Regelwechsel hinaus (FC_BREAKS) gilt das gelernte Muster nicht: dort keine Werte
+    stop = min([b for b in FC_BREAKS if b > t_last], default=None)
     out["start"], out["step_min"] = start.isoformat(timespec="minutes"), 60
     stations = {}
     for sid in inside:
@@ -1307,7 +1320,11 @@ def fc_export(fc, inside, now):
         for j, f in enumerate(FUELS):
             vals = []
             for i in range(FC_HORIZON_H):
-                h = round((start + timedelta(hours=i) - t_last) / timedelta(minutes=FC_STEP_MIN))
+                t = start + timedelta(hours=i)
+                if stop and t >= stop:
+                    vals.append(None)
+                    continue
+                h = round((t - t_last) / timedelta(minutes=FC_STEP_MIN))
                 v, _ = m.predict(sid, j, arrs[j], n - 1, h)
                 vals.append(None if v is None else round(v))
             if any(v is not None for v in vals):
@@ -1590,18 +1607,22 @@ def cmd_rebuild(cfg, force=False, now=None):
         m = nxt
     end = last_monday(now)
     starts = base_starts(store, bases, st)
+    first_week = {}
     for b in bases:
-        rdir = os.path.join(docs, "reports", b["id"])
         wk = last_monday(starts[b["id"]])
         if starts[b["id"]] > wk + timedelta(days=1):   # begann die Base erst nach dem Montag: ab der nächsten Woche
             wk += timedelta(days=7)
+        first_week[b["id"]] = wk
         log.info("%s: Wochenreports ab KW %d/%d möglich.", b["id"], wk.isocalendar()[1], wk.isocalendar()[0])
-        while wk + timedelta(days=7) <= end:
-            y, w, _ = wk.isocalendar()
-            if force or not os.path.exists(os.path.join(rdir, f"report_{y}-KW{w:02d}.html")):
-                if store.rows(wk, wk + timedelta(days=7)):
-                    write_reports(cfg, store, wk, wk + timedelta(days=7), [b])
-            wk += timedelta(days=7)
+    # Woche für Woche, alle fehlenden Bases zusammen: die Rohdaten jeder Woche werden nur einmal gelesen
+    wk = min(first_week.values())
+    while wk + timedelta(days=7) <= end:
+        y, w, _ = wk.isocalendar()
+        todo = [b for b in bases if wk >= first_week[b["id"]] and (force or not os.path.exists(
+            os.path.join(docs, "reports", b["id"], f"report_{y}-KW{w:02d}.html")))]
+        if todo:
+            write_reports(cfg, store, wk, wk + timedelta(days=7), todo, skip_empty=True)
+        wk += timedelta(days=7)
     cmd_export(cfg)
 
 

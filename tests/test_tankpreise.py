@@ -5,7 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -54,34 +54,49 @@ class Base(unittest.TestCase):
             t += step
 
 
+UTC = timezone.utc
+
+
 class FetchInterval(Base):
-    def run_fetch(self, now, minutes=10):
+    def run_fetch(self, now_utc, minutes=10):
         with mock.patch.object(tp, "fetch", return_value=[station("a", 48.70, 9.59, 1.7)]) as f, \
              mock.patch.object(tp, "update_opening_times"):
-            done = tp.cmd_fetch(self.cfg, timedelta(minutes=minutes), now=now)
+            done = tp.cmd_fetch(self.cfg, timedelta(minutes=minutes), now_utc=now_utc)
         return done, f.called
 
     def test_normal_interval(self):
-        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 10, 3))[0])
-        self.assertFalse(self.run_fetch(datetime(2027, 3, 1, 10, 8))[0])     # 5 Minuten: zu früh
-        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 10, 18))[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 9, 3, tzinfo=UTC))[0])      # 10:03 Berlin
+        self.assertEqual(self.store._state()["ts"], "2027-03-01T10:03:00")
+        self.assertFalse(self.run_fetch(datetime(2027, 3, 1, 9, 8, tzinfo=UTC))[0])     # 5 Minuten: zu früh
+        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 9, 18, tzinfo=UTC))[0])
 
     def test_end_of_summer_time(self):
-        # 31.10.2027: 02:48 (Sommerzeit), dann 02:03 (Winterzeit, real 15 Minuten später)
-        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 48))[0])
-        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 3))[0])
+        # 31.10.2027: 02:48 Sommerzeit (00:48 UTC), dann 02:03 Winterzeit (01:03 UTC, real 15 Minuten später)
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 0, 48, tzinfo=UTC))[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 1, 3, tzinfo=UTC))[0])
         self.assertEqual(self.store._state()["ts"], "2027-10-31T02:49:00")     # Reihenfolge bleibt erhalten
-        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 18))[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 1, 18, tzinfo=UTC))[0])
         self.assertEqual(self.store._state()["ts"], "2027-10-31T02:50:00")
-        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 3, 3))[0])
+        # Mindestabstand gilt auch in der doppelten Stunde (Befund der zweiten Prüfung: 2:18, 2:19, 2:20 liefen alle)
+        self.assertFalse(self.run_fetch(datetime(2027, 10, 31, 1, 19, tzinfo=UTC), minutes=5)[0])
+        self.assertFalse(self.run_fetch(datetime(2027, 10, 31, 1, 20, tzinfo=UTC), minutes=5)[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 10, 31, 2, 3, tzinfo=UTC))[0])   # 03:03 Winterzeit
         self.assertEqual(self.store._state()["ts"], "2027-10-31T03:03:00")
         polls = _read(os.path.join(self.cfg["storage"]["data"], "polls-2027-10.txt")).split()
         self.assertEqual(polls, sorted(polls))
 
     def test_summer_time_too_early(self):
         # 02:58 Sommerzeit, 02:00 Winterzeit = real nur 2 Minuten später -> übersprungen
-        self.run_fetch(datetime(2027, 10, 31, 2, 58))
-        self.assertFalse(self.run_fetch(datetime(2027, 10, 31, 2, 0), minutes=5)[0])
+        self.run_fetch(datetime(2027, 10, 31, 0, 58, tzinfo=UTC))
+        self.assertFalse(self.run_fetch(datetime(2027, 10, 31, 1, 0, tzinfo=UTC), minutes=5)[0])
+
+    def test_old_state_without_utc(self):
+        """state.json von vor der Umstellung (ohne UTC-Zeit): Abstand aus der Ortszeit."""
+        self.store.save_snapshot(datetime(2027, 3, 1, 10, 3), [station("a", 48.70, 9.59, 1.7)])
+        self.assertNotIn("utc", self.store._state())
+        self.assertFalse(self.run_fetch(datetime(2027, 3, 1, 9, 8, tzinfo=UTC))[0])
+        self.assertTrue(self.run_fetch(datetime(2027, 3, 1, 9, 18, tzinfo=UTC))[0])
+        self.assertEqual(self.store._state()["utc"], "2027-03-01T09:18:00+00:00")
 
     def test_real_age(self):
         self.assertEqual(tp._real_age(datetime(2027, 10, 31, 2, 48), datetime(2027, 10, 31, 2, 3)), timedelta(minutes=15))
@@ -217,6 +232,22 @@ class Forecast(unittest.TestCase):
         ps, _ = m.predict("s", 0, a, k_sat, 4 * 4)
         self.assertAlmostEqual(pf - a[k_fri], 10, delta=2)
         self.assertAlmostEqual(ps - a[k_sat], 0, delta=2)
+
+    def test_forecast_stops_at_rule_change(self):
+        """Eine am 31.12. erstellte Prognose reicht nicht mit dem alten Muster in den 1.1. hinein."""
+        t0, n = datetime(2026, 12, 10), 22 * tp.FC_SLOTS          # bis 31.12. 23:45
+        a = [1700 + (10 if 48 <= k % tp.FC_SLOTS < 80 else 0) for k in range(n)]
+        fc = {"t0": t0, "n": n, "grid": {"s": [a, a, a]}, "model": tp.FcModel(t0, {"s": [a, a, a]}, {}, n),
+              "days": 22.0, "available_from": None, "errors": {"s": [[1.0, 10.0, 50] for _ in range(tp.FC_EVAL_H)]}}
+        out = tp.fc_export(fc, {"s"}, t0 + timedelta(minutes=15 * (n - 1)))
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["start"], "2027-01-01T00:00")
+        self.assertTrue(all(v is None for v in out["stations"]["s"]["e5"]) if "s" in out["stations"] else True)
+        fc["n"] = n - 8                                             # zwei Stunden früher: 21:45
+        out = tp.fc_export(fc, {"s"}, t0 + timedelta(minutes=15 * (n - 9)))
+        vals = out["stations"]["s"]["e5"]
+        self.assertEqual(out["start"], "2026-12-31T22:00")
+        self.assertTrue(vals[0] is not None and vals[1] is not None and all(v is None for v in vals[2:]))
 
     def test_breaks(self):
         self.assertEqual(max([datetime(2027, 1, 3) - timedelta(days=tp.FC_TRAIN_DAYS)]

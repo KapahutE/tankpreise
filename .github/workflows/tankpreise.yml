@@ -23,7 +23,7 @@ env:
 jobs:
   tankpreise:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.aktion == 'neuaufbau' && 60 || 15 }}   # Neuaufbau über viele Monate dauert länger
     concurrency:
       group: tankpreise
       cancel-in-progress: false

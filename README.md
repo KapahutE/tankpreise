@@ -40,7 +40,7 @@ Datenquelle: [Tankerkönig-API](https://creativecommons.tankerkoenig.de/) (amtli
    - In der App auf ⚙ tippen und den Schlüssel einfügen. Er wird nur auf deinem iPhone gespeichert.
 
 Danach läuft alles automatisch:
-- Abruf etwa alle 15 Minuten: ausgelöst per cron-job.org (Minuten 3, 18, 33, 48), dazu der Zeitplan von GitHub als Rückfall (Minuten 7, 22, 37, 52). Läufe aus dem GitHub-Zeitplan rufen frühestens 10 Minuten, alle anderen 5 Minuten nach dem letzten Abruf ab – so wird nie doppelt abgerufen.
+- Abruf etwa alle 15 Minuten: ausgelöst per cron-job.org (Minuten 3, 18, 33, 48), dazu der Zeitplan von GitHub als Rückfall (Minuten 7, 22, 37, 52). Läufe aus dem GitHub-Zeitplan rufen frühestens 10 Minuten, alle anderen 5 Minuten nach dem letzten Abruf ab – so wird nie doppelt abgerufen. Der Abstand zählt in echter Zeit (UTC, in `data/state.json`), auch in der doppelten Stunde am Ende der Sommerzeit.
 - Scheitert die Auswertung, werden die abgerufenen Rohdaten trotzdem gespeichert; nur die App-Daten bleiben dann auf dem letzten Stand.
 - Wochenreport jeden Montag früh für die Vorwoche; fällt der Montagslauf aus, holt ihn der nächste Abruf nach
 - Die App liest die Daten direkt aus dem Repository; die frühere Webseite dieses Repositorys leitet nur noch auf die App um (`weiterleitung.yml`)
@@ -49,7 +49,7 @@ Schlägt ein Lauf fehl, etwa wegen eines falschen API-Keys, schickt GitHub dir e
 
 **App-Daten verloren?** (z. B. Monatsverläufe oder alte Wochenreports fehlen): *Actions → Tankpreise → Run workflow → Aktion „neuaufbau“*.
 Das erzeugt fehlende Monatsdateien und Wochenreports aus den Rohdaten neu (`python3 tankpreise.py rebuild`, mit `--force` auch vorhandene).
-Wochenreports gibt es je Base ab der ersten Woche, in der ihr Umkreis vollständig abgerufen wurde.
+Wochenreports gibt es je Base ab der ersten Woche, in der ihr Umkreis vollständig abgerufen wurde. Der Lauf darf bis zu 60 Minuten dauern (sonst 15).
 
 ## Dateien
 
@@ -58,9 +58,10 @@ Wochenreports gibt es je Base ab der ersten Woche, in der ihr Umkreis vollständ
 | `tankpreise.py` | Programm: Abruf, Speicherung, Auswertung (nur Python-Standardbibliothek) |
 | `.github/workflows/tankpreise.yml` | Abruf, Auswertung, Wochenreport, Neuaufbau |
 | `tests/`, `.github/workflows/tests.yml` | Tests (`python3 -m unittest discover -s tests`), laufen bei jeder Programmänderung |
+| `.github/dependabot.yml` | wöchentliche Prüfung auf neue Versionen der (auf Commits festgelegten) Actions |
 | `data/changes-JJJJ-MM.csv` | Änderungsprotokoll: eine Zeile, wenn sich Preis oder Öffnungsstatus einer Tankstelle ändert (Monatsanfang: kompletter Stand). Die letzten drei Monate (laufender mitgezählt) bleiben unverändert; ältere werden beim ersten Abruf im neuen Monat zu `.csv.gz` komprimiert (etwa 85 % kleiner); gelesen wird beides, entpacken mit `gunzip -k` |
 | `data/polls-JJJJ-MM.txt` | Zeitpunkte aller Abrufe (Monate vor den letzten drei als `.txt.gz`) |
-| `data/state.json` | letzter Stand aller Tankstellen |
+| `data/state.json` | letzter Stand aller Tankstellen, Zeitpunkt des letzten Abrufs (Ortszeit und UTC) |
 | `data/prices-JJJJ-MM.csv` | ältere Daten im früheren Format (ein kompletter Stand je Abruf), werden weiter gelesen |
 | `bases.json` | Feste Orte mit Mittelpunkt und Radius (max. 25 km) |
 | `data/stations.json` | Stammdaten der Tankstellen; `last_seen` = letzter Tag, an dem die Tankstelle gemeldet wurde (nur das Datum, damit die Datei nicht bei jedem Abruf neu geschrieben wird). Tankstellen, die 14 Tage lang nie geöffnet waren, stehen nicht in den App-Daten und kommen von selbst zurück, sobald sie wieder öffnen |
@@ -93,7 +94,7 @@ Für den Dauerbetrieb gibt es `crontab.example` und `tankpreise.service` (system
 
 Bei jedem Abruf lernt ein kleines Modell aus den Daten der letzten 21 Tage (nur Python-Bordmittel, kein Fremddienst).
 Ändern sich die gesetzlichen Regeln (`FC_BREAKS`: Wegfall der 12-Uhr-Regel am 1.1.2027, Höchstpreis ab 6.1.2027 12 Uhr),
-lernt es nur aus Daten danach und pausiert gut 3 Tage.
+lernt es nur aus Daten danach und pausiert gut 3 Tage. Eine Prognose kurz davor endet am Stichtag (danach gilt das gelernte Muster nicht mehr).
 
 - Für jede Tankstelle und Sorte wird gelernt, **wie sich der Preis je Viertelstunde des Tages typischerweise ändert**
   (z. B. Sprung um 12 Uhr, Senkungen am Nachmittag), getrennt nach **Werktag** und **Wochenende/Feiertag** (Baden-Württemberg,
