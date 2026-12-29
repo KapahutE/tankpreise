@@ -100,6 +100,8 @@ jobs:
       - name: App-Daten veröffentlichen (Zweig app-daten)
         if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report' || inputs.aktion == 'neuaufbau' || inputs.aktion == 'reports-neu'
         run: |
+          git config user.name "tankpreise-bot"      # auch hier: bei „neuaufbau“ und „reports-neu“ entfällt der Schritt davor
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           export GIT_INDEX_FILE="$RUNNER_TEMP/app-index"
           git add -f docs/data $([ -d docs/reports ] && echo docs/reports)
           tree=$(git write-tree)
