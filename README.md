@@ -49,6 +49,7 @@ Schlägt ein Lauf fehl, etwa wegen eines falschen API-Keys, schickt GitHub dir e
 
 **App-Daten verloren?** (z. B. Monatsverläufe oder alte Wochenreports fehlen): *Actions → Tankpreise → Run workflow → Aktion „neuaufbau“*.
 Das erzeugt fehlende Monatsdateien und Wochenreports aus den Rohdaten neu (`python3 tankpreise.py rebuild`, mit `--force` auch vorhandene).
+Nur die Wochenreports neu schreiben, auch vorhandene (nach einer Korrektur am Report): Aktion „reports-neu“ (`rebuild --reports`).
 Wochenreports gibt es je Base ab der ersten Woche, in der ihr Umkreis vollständig abgerufen wurde. Der Lauf darf bis zu 60 Minuten dauern (sonst 15).
 
 ## Dateien

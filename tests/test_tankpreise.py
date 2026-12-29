@@ -158,6 +158,32 @@ class Reports(Base):
         self.assertIn("KW 1/2030", md.splitlines()[0])
 
 
+class ReportChanges(Base):
+    def test_average_change_in_cent(self):
+        """Mittlere Erhöhung/Senkung im Report in ct (Beispieldaten: mittags +5 ct, 18 Uhr −5 ct)."""
+        self.fill(datetime(2026, 11, 23), datetime(2026, 12, 7))
+        tp.write_reports(self.cfg, self.store, datetime(2026, 11, 30), datetime(2026, 12, 7))
+        html = _read(os.path.join(self.cfg["storage"]["docs"], "reports", "F", "report_2026-KW49.html"))
+        self.assertRegex(html, r"Erhöhungen meist [^(]*\(Ø \+5,0 ct\)")
+        self.assertRegex(html, r"Senkungen meist [^(]*\(Ø -5,0 ct\)")
+
+    def test_rebuild_reports_only(self):
+        """--reports erneuert vorhandene Wochenreports, lässt fertige Monatsverläufe aber unverändert."""
+        self.fill(datetime(2026, 11, 23), datetime(2026, 12, 9, 10))
+        now, docs = datetime(2026, 12, 9, 10, 0), self.cfg["storage"]["docs"]
+        rep, month = os.path.join(docs, "reports", "F", "report_2026-KW49.html"), os.path.join(docs, "data", "F", "min-2026-11.json")
+        with mock.patch.object(tp, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = now
+            tp.cmd_rebuild(self.cfg, now=now)
+            good = _read(rep)
+            _write(rep, "<p>alt</p>")
+            os.utime(month, (1, 1))
+            before = _read(month)
+            tp.cmd_rebuild(self.cfg, now=now, reports_only=True)
+        self.assertEqual(_read(rep), good)
+        self.assertEqual((_read(month), os.path.getmtime(month)), (before, 1))
+
+
 class Rebuild(Base):
     def test_rebuild_restores_months_and_reports(self):
         self.fill(datetime(2026, 11, 23), datetime(2026, 12, 9, 10))
@@ -199,6 +225,13 @@ class Rebuild(Base):
             tp.cmd_rebuild(self.cfg, now=now)
         self.assertEqual(_read(os.path.join(g, "report_2026-KW50.html")), "<p>alt</p>")   # nicht überschrieben
         self.assertFalse(os.path.exists(os.path.join(g, "report_2026-KW49.html")))     # G erst ab Mittwoch
+        _write(os.path.join(g, "report_2026-KW49.html"), "<p>alt</p>")                  # --reports: vorhandene auch aus der Anlaufzeit
+        with mock.patch.object(tp, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = now
+            tp.cmd_rebuild(self.cfg, now=now, reports_only=True)
+        self.assertNotIn("alt", _read(os.path.join(g, "report_2026-KW49.html")))
+        self.assertNotIn("alt", _read(os.path.join(g, "report_2026-KW50.html")))
+        self.assertFalse(os.path.exists(os.path.join(g, "report_2026-KW48.html")))
         f = os.path.join(self.cfg["storage"]["docs"], "reports", "F")
         self.assertTrue(os.path.exists(os.path.join(f, "report_2026-KW48.html")))
         self.assertTrue(os.path.exists(os.path.join(f, "report_2026-KW50.html")))

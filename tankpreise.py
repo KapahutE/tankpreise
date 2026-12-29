@@ -645,8 +645,8 @@ def analyse(rows):
 
 
 def analyse_changes(changes, days):
-    """Preisänderungen je Sorte: Anzahl Erhöhungen/Senkungen je Stunde und häufigste
-    Viertelstunden für Erhöhungen bzw. Senkungen."""
+    """Preisänderungen je Sorte: Anzahl Erhöhungen/Senkungen je Stunde, häufigste Viertelstunden
+    für Erhöhungen bzw. Senkungen und mittlere Höhe (avg_up/avg_down, in €)."""
     res = {}
     for f in FUELS:
         ev = [(c[0], c[4] - c[3]) for c in changes if c[2] == f]
@@ -969,8 +969,8 @@ def render_report(res, prev, start, end, base, chg=None):
             downs = ", ".join(qlabel(q) for q in c["top_down"]) or "–"
             h.append(f"<h3>Wann ändern sich die Preise?</h3>{svg_updown(c['up_h'], c['down_h'])}"
                      f"<p class='sub'>{c['n']} Änderungen beobachtet (Ø {c['per_day']:.1f} je Tankstelle und Tag). "
-                     f"Erhöhungen meist {ups} Uhr (Ø {ct(c['avg_up'] / 1000)}), "
-                     f"Senkungen meist {downs} Uhr (Ø {ct(c['avg_down'] / 1000)}).</p>")
+                     f"Erhöhungen meist {ups} Uhr (Ø {ct(c['avg_up'])}), "
+                     f"Senkungen meist {downs} Uhr (Ø {ct(c['avg_down'])}).</p>")
             chg_md = (f"- Preiserhöhungen meist: **{ups} Uhr**, Senkungen meist: {downs} Uhr "
                       f"({c['n']} Änderungen, Ø {c['per_day']:.1f} je Tankstelle und Tag)")
         h.append("<h3>Tankstellen-Ranking (nach Ø Preis)</h3><div class='tablewrap'><table><tr><th>#</th>"
@@ -1574,12 +1574,13 @@ def base_starts(store, bases, st):
     return out
 
 
-def cmd_rebuild(cfg, force=False, now=None):
+def cmd_rebuild(cfg, force=False, now=None, reports_only=False):
     """Baut fortlaufende App-Dateien aus den Rohdaten in data/ neu auf – nach einem Verlust des
     Zweigs app-daten oder für eine neue Base:
     - Monatsverläufe min-JJJJ-MM.json: fehlende Monate (mit force: alle) komplett neu,
     - Wochenreports: fehlende Wochen (mit force: alle), je Base erst ab der ersten ganzen Woche, in der sie
       vollständig abgerufen wurde (base_starts) – davor wären ihre Daten lückenhaft.
+    reports_only: nur die Wochenreports, auch vorhandene (nach einer Korrektur am Report); Monatsverläufe bleiben.
     Danach der normale Export (latest/history/…, reports.json)."""
     now = now or datetime.now()
     store = Store(cfg)
@@ -1595,7 +1596,7 @@ def cmd_rebuild(cfg, force=False, now=None):
     m = first
     while m <= now:
         nxt = _next_month(m)
-        todo = [b for b in bases if force or not os.path.exists(_minhist_path(docs, b["id"], m))]
+        todo = [] if reports_only else [b for b in bases if force or not os.path.exists(_minhist_path(docs, b["id"], m))]
         if todo:
             for b in todo:
                 with contextlib.suppress(FileNotFoundError):
@@ -1615,11 +1616,15 @@ def cmd_rebuild(cfg, force=False, now=None):
         first_week[b["id"]] = wk
         log.info("%s: Wochenreports ab KW %d/%d möglich.", b["id"], wk.isocalendar()[1], wk.isocalendar()[0])
     # Woche für Woche, alle fehlenden Bases zusammen: die Rohdaten jeder Woche werden nur einmal gelesen
-    wk = min(first_week.values())
+    wk = last_monday(min(starts.values())) if reports_only else min(first_week.values())
     while wk + timedelta(days=7) <= end:
         y, w, _ = wk.isocalendar()
-        todo = [b for b in bases if wk >= first_week[b["id"]] and (force or not os.path.exists(
-            os.path.join(docs, "reports", b["id"], f"report_{y}-KW{w:02d}.html")))]
+        have = {b["id"] for b in bases if os.path.exists(
+            os.path.join(docs, "reports", b["id"], f"report_{y}-KW{w:02d}.html"))}
+        if reports_only:      # vorhandene immer, auch aus der Anlaufzeit einer Base
+            todo = [b for b in bases if b["id"] in have or wk >= first_week[b["id"]]]
+        else:
+            todo = [b for b in bases if wk >= first_week[b["id"]] and (force or b["id"] not in have)]
         if todo:
             write_reports(cfg, store, wk, wk + timedelta(days=7), todo, skip_empty=True)
         wk += timedelta(days=7)
@@ -1705,6 +1710,7 @@ def main():
     ep.add_argument("--ensure-report", action="store_true", help="fehlenden Wochenreport der Vorwoche nachholen")
     bp = sub.add_parser("rebuild", help="Monatsverläufe und Wochenreports aus den Rohdaten neu aufbauen")
     bp.add_argument("--force", action="store_true", help="auch vorhandene Dateien neu erzeugen")
+    bp.add_argument("--reports", action="store_true", help="nur die Wochenreports, auch vorhandene, neu erzeugen")
     sub.add_parser("run", help="Dauerbetrieb (stündlicher Abruf + Wochenreport)")
     dp = sub.add_parser("demo", help="Testdaten erzeugen")
     dp.add_argument("--weeks", type=int, default=2)
@@ -1719,7 +1725,7 @@ def main():
         if not (a.ensure_report and ensure_report(cfg)):   # ein nachgeholter Report exportiert selbst
             cmd_export(cfg)
     elif a.cmd == "rebuild":
-        cmd_rebuild(cfg, a.force)
+        cmd_rebuild(cfg, a.force, reports_only=a.reports)
     elif a.cmd == "run":
         cmd_run(cfg)
     elif a.cmd == "demo":

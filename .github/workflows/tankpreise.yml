@@ -11,7 +11,7 @@ on:
       aktion:
         description: "Was soll passieren?"
         type: choice
-        options: [abrufen, report, neuaufbau]
+        options: [abrufen, report, neuaufbau, reports-neu]
         default: abrufen
 
 permissions:
@@ -23,7 +23,7 @@ env:
 jobs:
   tankpreise:
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.aktion == 'neuaufbau' && 60 || 15 }}   # Neuaufbau über viele Monate dauert länger
+    timeout-minutes: ${{ (inputs.aktion == 'neuaufbau' || inputs.aktion == 'reports-neu') && 60 || 15 }}   # Neuaufbau über viele Monate dauert länger
     concurrency:
       group: tankpreise
       cancel-in-progress: false
@@ -53,7 +53,7 @@ jobs:
 
       - name: Preise abrufen
         id: fetch
-        if: github.event.schedule != '37 4 * * 1' && inputs.aktion != 'report' && inputs.aktion != 'neuaufbau'
+        if: github.event.schedule != '37 4 * * 1' && inputs.aktion != 'report' && inputs.aktion != 'neuaufbau' && inputs.aktion != 'reports-neu'
         env:
           TANKERKOENIG_API_KEY: ${{ secrets.TANKERKOENIG_API_KEY }}
         # geplante Läufe: frühestens 10 Minuten nach dem letzten Abruf (Verspätungen von GitHub sollen keinen Lauf verschlucken); Knopf in der App: nach 5 Minuten
@@ -71,6 +71,11 @@ jobs:
       - name: App-Daten neu aufbauen
         if: inputs.aktion == 'neuaufbau'
         run: python tankpreise.py rebuild
+
+      # Von Hand: alle Wochenreports neu schreiben, auch vorhandene (nach einer Korrektur am Report)
+      - name: Wochenreports neu schreiben
+        if: inputs.aktion == 'reports-neu'
+        run: python tankpreise.py rebuild --reports
 
       # Läuft auch, wenn Auswerten oder Report scheitern: Die abgerufenen Preise gehen sonst verloren, bis der
       # Fehler behoben ist. Scheitert der Abruf selbst, wird nur die Fehlermeldung (data/api_status.json) gespeichert.
@@ -93,7 +98,7 @@ jobs:
       # alte Stände werden von GitHub aufgeräumt – das Repository wächst dadurch nicht. Nur wenn alle Schritte
       # davor geklappt haben (Standard-Bedingung), damit nie ein halb geschriebener Stand veröffentlicht wird.
       - name: App-Daten veröffentlichen (Zweig app-daten)
-        if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report' || inputs.aktion == 'neuaufbau'
+        if: steps.fetch.outputs.fetched == 'true' || github.event.schedule == '37 4 * * 1' || inputs.aktion == 'report' || inputs.aktion == 'neuaufbau' || inputs.aktion == 'reports-neu'
         run: |
           export GIT_INDEX_FILE="$RUNNER_TEMP/app-index"
           git add -f docs/data $([ -d docs/reports ] && echo docs/reports)
